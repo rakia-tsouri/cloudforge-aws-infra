@@ -9,3 +9,11 @@ module "iam" {
   source = "../../modules/iam"
   name   = "cloudforge-dev"
 }
+
+module "eks" {
+  source           = "../../modules/eks"
+  name             = "cloudforge-dev"
+  subnet_ids       = module.network.private_subnet_ids
+  cluster_role_arn = module.iam.cluster_role_arn
+  node_role_arn    = module.iam.node_role_arn
+}

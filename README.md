@@ -1,4 +1,4 @@
-﻿# CloudForge - Infrastructure AWS avec Terraform
+# CloudForge - Infrastructure AWS avec Terraform
 
 Infrastructure as Code (IaC) avec **Terraform** pour déployer une architecture réseau VPC, les rôles IAM associés et un cluster **Amazon EKS** sur trois environnements isolés (`dev`, `staging`, `prod`).
 

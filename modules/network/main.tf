@@ -1,6 +1,6 @@
 variable "name" { type = string }
 variable "cidr" { type = string }
-variable "azs"  { type = list(string) }
+variable "azs" { type = list(string) }
 
 resource "aws_vpc" "this" {
   cidr_block           = var.cidr

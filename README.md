@@ -1,120 +1,73 @@
-# CloudForge - Infrastructure AWS avec Terraform
+# CloudForge : infrastructure AWS avec Terraform
 
-Infrastructure as Code (IaC) avec **Terraform** pour déployer une architecture réseau VPC, les rôles IAM associés et un cluster **Amazon EKS** sur trois environnements isolés (`dev`, `staging`, `prod`).
+Infrastructure as Code modulaire pour AWS : réseau, IAM et cluster EKS, déclinée en trois environnements (dev, staging, prod). Le projet est développé et testé sur **Floci**, un émulateur AWS local, sans compte AWS.
 
-La configuration des providers cible par défaut **LocalStack** (`http://localhost:4566`) pour permettre le provisionnement et la validation en local.
+## Architecture
 
----
-
-## Architecture du dépôt
-
-```text
-cloudforge-aws-infra/
-├── bootstrap/                 # Réservé à l'initialisation (backend/état distant)
-├── docs/                      # Preuves de déploiement
-│   ├── kubectl-nodes.txt      # Sortie kubectl confirmant le nœud Ready (k3s/EKS)
-│   └── terraform-state-dev.txt# Liste des ressources Terraform déployées en dev
-├── envs/                      # Définitions par environnement
-│   ├── dev/
-│   │   ├── main.tf
-│   │   └── providers.tf
-│   ├── staging/
-│   │   ├── main.tf
-│   │   └── providers.tf
-│   └── prod/
-│       ├── main.tf
-│       └── providers.tf
-└── modules/                   # Modules Terraform réutilisables
-    ├── network/
-    │   └── main.tf            # VPC, sous-réseaux publics/privés, IGW, NAT, routes
-    ├── iam/
-    │   └── main.tf            # Rôles et politiques IAM pour le cluster et les nœuds EKS
-    └── eks/
-        └── main.tf            # Cluster EKS et groupe de nœuds managés
+```mermaid
+flowchart TB
+    subgraph VPC["VPC (10.x.0.0/16)"]
+        IGW[Internet Gateway]
+        subgraph Public["Subnets publics (2 AZ)"]
+            NAT[NAT Gateway]
+        end
+        subgraph Private["Subnets privés (2 AZ)"]
+            EKS[Cluster EKS + node group]
+        end
+    end
+    Internet((Internet)) --> IGW --> Public
+    Private -->|sortie| NAT
+    IAM[Rôles IAM cluster et nodes] --> EKS
 ```
 
----
+## Structure
 
-## Modules Terraform
+| Dossier | Rôle |
+|---|---|
+| `modules/network` | VPC, 2 subnets publics, 2 privés, IGW, NAT, routage |
+| `modules/iam` | Rôles et policies pour le cluster et les nœuds EKS |
+| `modules/eks` | Cluster EKS 1.31 et node group |
+| `envs/dev`, `envs/staging`, `envs/prod` | Mêmes modules, noms et CIDR distincts (10.0, 10.1, 10.2) |
+| `bootstrap` | Bucket S3 chiffré et versionné pour le state distant |
+| `.github/workflows` | CI : `terraform fmt` et `validate` sur chaque PR |
 
-### 1. `modules/network`
-Déploie la couche réseau dans la région configurée :
-- **VPC** avec support DNS et noms d'hôtes DNS activés.
-- **Sous-réseaux publics** (`cidrsubnet(var.cidr, 8, index)`) avec attribution d'IP publique automatique.
-- **Sous-réseaux privés** (`cidrsubnet(var.cidr, 8, index + 10)`).
-- **Internet Gateway**, **Elastic IP** et **NAT Gateway** (placé dans le premier sous-réseau public).
-- **Tables de routage** publique (`0.0.0.0/0` → IGW) et privée (`0.0.0.0/0` → NAT Gateway) associées aux sous-réseaux correspondants.
-- **Outputs** : `vpc_id`, `private_subnet_ids`.
+## Lancer le projet en local
 
-### 2. `modules/iam`
-Crée les identités IAM nécessaires à EKS :
-- **Rôle du cluster** (`<name>-eks-cluster`) assumable par `eks.amazonaws.com` avec la politique `AmazonEKSClusterPolicy`.
-- **Rôle des nœuds** (`<name>-eks-node`) assumable par `ec2.amazonaws.com` avec les politiques :
-  - `AmazonEKSWorkerNodePolicy`
-  - `AmazonEKS_CNI_Policy`
-  - `AmazonEC2ContainerRegistryReadOnly`
-- **Outputs** : `cluster_role_arn`, `node_role_arn`.
-
-### 3. `modules/eks`
-Provisionne le plan de contrôle et les nœuds de calcul :
-- **Cluster EKS** (`kubernetes_version` par défaut : `1.31`), déployé sur les sous-réseaux privés avec accès privé et public activés.
-- **Groupe de nœuds** (`<name>-nodes`) sur instances `t3.medium` avec mise à l'échelle :
-  - `desired_size = 2`
-  - `min_size = 1`
-  - `max_size = 3`
-- **Outputs** : `cluster_name`, `cluster_endpoint`.
-
----
-
-## Environnements
-
-| Environnement | Nom du déploiement | CIDR VPC | Zones de disponibilité (`azs`) |
-| --- | --- | --- | --- |
-| `dev` | `cloudforge-dev` | `10.0.0.0/16` | `us-east-1a`, `us-east-1b` |
-| `staging` | `cloudforge-staging` | `10.1.0.0/16` | `us-east-1a`, `us-east-1b` |
-| `prod` | `cloudforge-prod` | `10.2.0.0/16` | `us-east-1a`, `us-east-1b` |
-
-### Configuration du provider
-Chaque environnement utilise le provider `hashicorp/aws` (`~> 6.0`) dans `us-east-1`, configuré pour pointer vers **LocalStack** (`http://localhost:4566`) pour les services `ec2`, `eks`, `iam`, `s3` et `sts` (`s3_use_path_style = true`, validation des identifiants et métadonnées désactivée).
-
-> **Note :** Pour un déploiement sur un compte AWS réel, remplacez les identifiants factices (`access_key` / `secret_key`), retirez le bloc `endpoints` ainsi que les options `skip_*` dans `envs/<env>/providers.tf`.
-
----
-
-## Prérequis et utilisation
-
-### Prérequis
-- [Terraform](https://developer.hashicorp.com/terraform) (compatible provider `hashicorp/aws ~> 6.0`)
-- [LocalStack](https://localstack.cloud/) lancé et accessible sur `http://localhost:4566` (pour l'exécution locale)
-- `kubectl` (optionnel, pour interagir avec le cluster EKS)
-
-### Déployer un environnement
+Prérequis : Docker Desktop et Terraform.
 
 ```bash
-# Se placer dans l'environnement souhaité (dev, staging ou prod)
+docker run -d --name floci -p 127.0.0.1:4566:4566 \
+  -v /var/run/docker.sock:/var/run/docker.sock -u root floci/floci:latest
+
 cd envs/dev
-
-# Initialiser Terraform et télécharger les providers
 terraform init
-
-# Vérifier le plan d'exécution
-terraform plan
-
-# Appliquer l'infrastructure
 terraform apply
 ```
 
-### Supprimer l'infrastructure
+## Résultats
 
-```bash
-cd envs/dev
-terraform destroy
-```
+- 22 ressources déployées dans l'environnement dev (réseau, IAM, EKS)
+- Cluster Kubernetes 1.31 opérationnel, nœud `Ready` (voir `docs/kubectl-nodes.txt`)
+- Plans staging et prod validés, 22 ressources chacun
+- Temps de déploiement : à Days              : 0
+Hours             : 0
+Minutes           : 0
+Seconds           : 23
+Milliseconds      : 213
+Ticks             : 232139563
+TotalDays         : 0,000268680049768518
+TotalHours        : 0,00644832119444444
+TotalMinutes      : 0,386899271666667
+TotalSeconds      : 23,2139563
+TotalMilliseconds : 23213,9563 
 
----
+## Limites
 
-## Preuves de déploiement (`docs/`)
+- Testé sur un émulateur, **pas sur un vrai compte AWS** : le comportement réel du réseau et des permissions IAM n'est pas validé.
+- Floci lance un seul nœud k3s, même si le node group en demande deux.
+- Staging et prod ne sont validés que par `terraform plan`.
+- Un seul NAT Gateway : acceptable en dev, un point de défaillance unique en production (prévoir un NAT par zone).
 
-Le dossier [`docs/`](./docs/) contient les traces de validation de l'environnement `dev` :
-- [`docs/terraform-state-dev.txt`](./docs/terraform-state-dev.txt) : liste des 22 ressources créées dans l'état Terraform (`network`, `iam` et `eks`).
-- [`docs/kubectl-nodes.txt`](./docs/kubectl-nodes.txt) : statut du nœud Kubernetes (`Ready`, version `v1.31.5+k3s1`).
+## Suite
+
+Pipeline CI/CD sécurisé (SBOM, signature des images, Kyverno), puis GitOps avec Argo CD.
